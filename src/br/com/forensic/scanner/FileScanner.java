@@ -3,7 +3,6 @@ package br.com.forensic.scanner;
 import br.com.forensic.model.Finding;
 import br.com.forensic.model.Severity;
 import br.com.forensic.service.HashService;
-
 import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -16,7 +15,9 @@ public class FileScanner {
 
     private final HashService hashService = new HashService();
 
-    private static final List<String> SUSPICIOUS_EXTENSIONS = List.of(
+    private static final int MIN_SCORE_TO_REPORT = 25;
+
+    private static final List<String> EXECUTABLE_EXTENSIONS = List.of(
             ".exe", ".dll", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jar", ".msi"
     );
 
@@ -60,53 +61,64 @@ public class FileScanner {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     try {
+                        if (!Files.isRegularFile(file)) {
+                            return FileVisitResult.CONTINUE;
+                        }
+
                         String fileName = file.getFileName().toString().toLowerCase();
 
-                        boolean suspiciousExtension = SUSPICIOUS_EXTENSIONS.stream()
-                                .anyMatch(fileName::endsWith);
-
-                        boolean suspiciousName = SUSPICIOUS_NAMES.stream()
-                                .anyMatch(fileName::contains);
-
+                        boolean executable = hasExecutableExtension(fileName);
+                        boolean suspiciousLocation = isSuspiciousLocation(file);
+                        boolean userDownloadLocation = isUserDownloadLocation(file);
+                        boolean suspiciousName = hasSuspiciousName(fileName);
+                        boolean doubleExtension = hasDoubleExtension(fileName);
+                        boolean systemImpersonation = isSystemImpersonation(file);
                         boolean recentlyCreated = attrs.creationTime()
                                 .toInstant()
                                 .isAfter(thirtyDaysAgo);
 
-                        boolean suspiciousLocation = isSuspiciousLocation(file);
+                        int score = 0;
 
-                        if (suspiciousExtension && (suspiciousName || recentlyCreated || suspiciousLocation)) {
-                            Finding finding = new Finding();
+                        Finding finding = new Finding();
+                        finding.setTitle("Arquivo potencialmente suspeito");
+                        finding.setFilePath(file.toString());
+                        finding.setSizeBytes(attrs.size());
+                        finding.setCreatedAt(attrs.creationTime().toInstant());
+                        finding.setModifiedAt(attrs.lastModifiedTime().toInstant());
 
-                            finding.setTitle("Arquivo potencialmente suspeito");
-                            finding.setFilePath(file.toString());
-                            finding.setSizeBytes(attrs.size());
-                            finding.setCreatedAt(attrs.creationTime().toInstant());
-                            finding.setModifiedAt(attrs.lastModifiedTime().toInstant());
-                            finding.setSha256(hashService.sha256(file));
+                        if (executable && suspiciousLocation) {
+                            score += 25;
+                            finding.addReason("Executável/script localizado em diretório comumente abusado");
+                        }
 
-                            int score = 0;
+                        if (executable && userDownloadLocation) {
+                            score += 5;
+                            finding.addReason("Executável/script em pasta de usuário; baixo peso isoladamente");
+                        }
 
-                            if (suspiciousExtension) {
-                                score += 10;
-                                finding.addReason("Extensão executável ou script: " + getExtension(fileName));
-                            }
+                        if (suspiciousName) {
+                            score += 30;
+                            finding.addReason("Nome contém termo suspeito");
+                        }
 
-                            if (suspiciousName) {
-                                score += 30;
-                                finding.addReason("Nome contém termo suspeito");
-                            }
+                        if (doubleExtension) {
+                            score += 35;
+                            finding.addReason("Arquivo possui extensão dupla potencialmente enganosa");
+                        }
 
-                            if (recentlyCreated) {
-                                score += 15;
-                                finding.addReason("Arquivo criado nos últimos 30 dias");
-                            }
+                        if (systemImpersonation) {
+                            score += 40;
+                            finding.addReason("Nome semelhante a processo legítimo do Windows fora do diretório esperado");
+                        }
 
-                            if (suspiciousLocation) {
-                                score += 25;
-                                finding.addReason("Arquivo localizado em diretório comumente abusado");
-                            }
+                        if (recentlyCreated && !userDownloadLocation) {
+                            score += 10;
+                            finding.addReason("Arquivo criado recentemente fora de pasta comum de download/documentos");
+                        }
 
+                        if (score >= MIN_SCORE_TO_REPORT) {
                             finding.setSeverity(resolveSeverity(score));
+                            finding.setSha256(hashService.sha256(file));
                             findings.add(finding);
                         }
 
@@ -158,33 +170,79 @@ public class FileScanner {
         return paths;
     }
 
+    private boolean hasExecutableExtension(String fileName) {
+        return EXECUTABLE_EXTENSIONS.stream()
+                .anyMatch(fileName::endsWith);
+    }
+
+    private boolean hasSuspiciousName(String fileName) {
+        return SUSPICIOUS_NAMES.stream()
+                .anyMatch(fileName::contains);
+    }
+
     private boolean isSuspiciousLocation(Path file) {
         String path = file.toString().toLowerCase();
 
         return path.contains("\\appdata\\roaming")
                 || path.contains("\\appdata\\local\\temp")
                 || path.contains("\\windows\\temp")
-                || path.contains("\\programdata");
+                || path.contains("\\programdata")
+                || path.contains("/appdata/roaming")
+                || path.contains("/appdata/local/temp")
+                || path.contains("/windows/temp")
+                || path.contains("/programdata");
+    }
+
+    private boolean isUserDownloadLocation(Path file) {
+        String path = file.toString().toLowerCase();
+
+        return path.contains("/downloads/")
+                || path.contains("\\downloads\\")
+                || path.contains("/desktop/")
+                || path.contains("\\desktop\\")
+                || path.contains("/documents/")
+                || path.contains("\\documents\\");
+    }
+
+    private boolean hasDoubleExtension(String fileName) {
+        return fileName.matches(".*\\.(pdf|doc|docx|xls|xlsx|jpg|png|jpeg|txt|csv)\\.(exe|scr|bat|cmd|ps1|vbs|js|jar)$");
+    }
+
+    private boolean isSystemImpersonation(Path file) {
+        String fileName = file.getFileName().toString().toLowerCase();
+        String path = file.toString().toLowerCase();
+
+        boolean systemLikeName = fileName.equals("svchost.exe")
+                || fileName.equals("lsass.exe")
+                || fileName.equals("csrss.exe")
+                || fileName.equals("winlogon.exe")
+                || fileName.equals("services.exe")
+                || fileName.equals("explorer.exe")
+                || fileName.equals("rundll32.exe")
+                || fileName.equals("regsvr32.exe")
+                || fileName.equals("spoolsv.exe");
+
+        if (!systemLikeName) {
+            return false;
+        }
+
+        return !(path.contains("\\windows\\system32\\")
+                || path.contains("\\windows\\syswow64\\"));
     }
 
     private Severity resolveSeverity(int score) {
-        if (score >= 70) {
+        if (score >= 90) {
             return Severity.CRITICAL;
         }
 
-        if (score >= 50) {
+        if (score >= 65) {
             return Severity.HIGH;
         }
 
-        if (score >= 25) {
+        if (score >= 35) {
             return Severity.MEDIUM;
         }
 
         return Severity.LOW;
-    }
-
-    private String getExtension(String fileName) {
-        int index = fileName.lastIndexOf(".");
-        return index >= 0 ? fileName.substring(index) : "";
     }
 }

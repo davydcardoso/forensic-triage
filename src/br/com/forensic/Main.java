@@ -3,9 +3,10 @@ package br.com.forensic;
 import br.com.forensic.model.Finding;
 import br.com.forensic.report.ReportWriter;
 import br.com.forensic.scanner.FileScanner;
-
+import br.com.forensic.scanner.ProcessScanner;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 public class Main {
@@ -14,10 +15,16 @@ public class Main {
         System.out.println("====================================");
         System.out.println(" Forensic Triage Scanner");
         System.out.println("====================================");
-        System.out.println("Iniciando análise...");
 
+        List<Finding> findings = new ArrayList<>();
+
+        System.out.println("Analisando arquivos...");
         FileScanner fileScanner = new FileScanner();
-        List<Finding> findings = fileScanner.scanDefaultWindowsPaths();
+        findings.addAll(fileScanner.scanDefaultWindowsPaths());
+
+        System.out.println("Analisando processos em execução...");
+        ProcessScanner processScanner = new ProcessScanner();
+        findings.addAll(processScanner.scanRunningProcesses());
 
         Path outputDir = Path.of("output");
         ReportWriter reportWriter = new ReportWriter();
